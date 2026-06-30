@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import ast
 import copy
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import Field, SkipValidation, field_validator, model_validator
@@ -135,6 +137,12 @@ class SpeculativeConfig:
     for draft token generation. Reduces communication from O(vocab_size) to
     O(2 * tp_size) per token. Only applies to greedy draft selection in
     non-tree speculation."""
+    speculative_token_tree: str | None = None
+    """Tree structure for speculative token generation.
+
+    The value must be a string that can be parsed by ast.literal_eval into an
+    iterable of non-empty, comparable, parent-closed paths.
+    """
 
     # Ngram proposer configuration
     prompt_lookup_max: int | None = Field(default=None, ge=1)
@@ -261,6 +269,64 @@ class SpeculativeConfig:
     during rejection sampling. This comes at the cost of additional GPU memory
     usage."""
 
+    @staticmethod
+    def _parse_speculative_token_tree(
+        value: str | None,
+    ) -> tuple[tuple[Any, ...], ...] | None:
+        if value is None:
+            return None
+
+        try:
+            parsed = ast.literal_eval(value)
+        except (SyntaxError, ValueError) as exc:
+            raise ValueError(
+                f"speculative_token_tree must be parsable by ast.literal_eval: {value!r}"
+            ) from exc
+
+        if isinstance(parsed, (str, bytes)) or not isinstance(parsed, Iterable):
+            raise ValueError(
+                "speculative_token_tree must parse to a non-string iterable of paths."
+            )
+
+        normalized: list[tuple[Any, ...]] = []
+        for idx, raw_path in enumerate(parsed):
+            if isinstance(raw_path, (str, bytes)) or not isinstance(
+                raw_path, Iterable
+            ):
+                raise ValueError(
+                    f"speculative_token_tree entry {idx} must be a non-string iterable path."
+                )
+            path = tuple(raw_path)
+            if len(path) == 0:
+                raise ValueError("speculative_token_tree paths must be non-empty.")
+            normalized.append(path)
+
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("speculative_token_tree paths must be unique.")
+
+        try:
+            normalized = sorted(normalized)
+        except TypeError as exc:
+            raise ValueError(
+                "speculative_token_tree paths must be comparable for deterministic ordering."
+            ) from exc
+
+        normalized_set = set(normalized)
+        for path in normalized:
+            if len(path) > 1 and path[:-1] not in normalized_set:
+                raise ValueError(
+                    f"speculative_token_tree path {path!r} is missing parent path {path[:-1]!r}."
+                )
+
+        return tuple(normalized)
+
+    @property
+    def parsed_speculative_token_tree(self) -> tuple[tuple[Any, ...], ...] | None:
+        return self._parse_speculative_token_tree(self.speculative_token_tree)
+
+    def use_speculative_token_tree(self) -> bool:
+        return self.parsed_speculative_token_tree is not None
+
     def compute_hash(self) -> str:
         """
         WARNING: Whenever a new field is added to this config,
@@ -293,6 +359,9 @@ class SpeculativeConfig:
             if layer_ids is not None:
                 # Convert to tuple to make it hashable
                 factors.append(tuple(layer_ids))
+
+        if self.use_speculative_token_tree():
+            factors.append(self.parsed_speculative_token_tree)
 
         hash_str = safe_hash(str(factors).encode(), usedforsecurity=False).hexdigest()
         return hash_str
@@ -552,6 +621,10 @@ class SpeculativeConfig:
                 "method `%s` is deprecated and replaced with mtp.", self.method
             )
             self.method = "mtp"
+
+        parsed_tree = self.parsed_speculative_token_tree
+        if parsed_tree is not None and self.num_speculative_tokens is None:
+            self.num_speculative_tokens = len(parsed_tree)
 
         if self.model is None and self.num_speculative_tokens is not None:
             if self.method == "mtp":
@@ -1014,6 +1087,17 @@ class SpeculativeConfig:
             self.draft_model_config.verify_with_parallel_config(
                 self.draft_parallel_config
             )
+
+        parsed_tree = self.parsed_speculative_token_tree
+        if parsed_tree is not None:
+            if not self.use_eagle():
+                raise ValueError(
+                    "speculative_token_tree is only supported for eagle, eagle3, mtp, and dflash."
+                )
+            if self.num_speculative_tokens != len(parsed_tree):
+                raise ValueError(
+                    "num_speculative_tokens must match len(parsed_speculative_token_tree)."
+                )
 
         self.verify_equal_vocab_size_if_draft_model()
         return self

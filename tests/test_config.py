@@ -1443,6 +1443,98 @@ def test_draft_sample_method_gumbel_is_rejected():
         )
 
 
+def _make_fake_model_config(
+    model: str,
+    model_type: str = "mtp",
+) -> SimpleNamespace:
+    hf_config = SimpleNamespace(model_type=model_type)
+    return SimpleNamespace(
+        model=model,
+        tokenizer=model,
+        tokenizer_mode="auto",
+        trust_remote_code=False,
+        allowed_local_media_path="",
+        allowed_media_domains=None,
+        dtype="auto",
+        seed=0,
+        tokenizer_revision=None,
+        max_model_len=4096,
+        quantization=None,
+        enforce_eager=False,
+        max_logprobs=20,
+        config_format="auto",
+        hf_config=hf_config,
+        hf_text_config=hf_config,
+        architectures=["DummyMTPForCausalLM"],
+        verify_with_parallel_config=lambda parallel_config: None,
+    )
+
+
+def _make_tree_enabled_spec_config(**overrides) -> SpeculativeConfig:
+    target_model_config = _make_fake_model_config(
+        "target-model",
+        model_type="target_text",
+    )
+    draft_model_config = _make_fake_model_config("dummy-mtp")
+    kwargs = {
+        "model": "dummy-mtp",
+        "method": "mtp",
+        "target_model_config": target_model_config,
+        "target_parallel_config": ParallelConfig(),
+    }
+    kwargs.update(overrides)
+    with patch(
+        "vllm.config.speculative.ModelConfig",
+        return_value=draft_model_config,
+    ):
+        return SpeculativeConfig(**kwargs)
+
+
+@pytest.mark.skip_global_cleanup
+def test_speculative_token_tree_infers_num_speculative_tokens():
+    speculative_config = _make_tree_enabled_spec_config(
+        speculative_token_tree="[(0,), (0, 0), (0, 1)]",
+    )
+
+    assert speculative_config.num_speculative_tokens == 3
+    assert speculative_config.parsed_speculative_token_tree == (
+        (0,),
+        (0, 0),
+        (0, 1),
+    )
+    assert speculative_config.use_speculative_token_tree() is True
+
+
+@pytest.mark.skip_global_cleanup
+def test_speculative_token_tree_rejects_missing_parent():
+    with pytest.raises(ValidationError, match="parent path"):
+        _make_tree_enabled_spec_config(
+            speculative_token_tree="[(0, 0)]",
+            num_speculative_tokens=1,
+        )
+
+
+@pytest.mark.skip_global_cleanup
+def test_speculative_token_tree_rejects_token_count_mismatch():
+    with pytest.raises(ValidationError, match="must match len"):
+        _make_tree_enabled_spec_config(
+            speculative_token_tree="[(0,), (0, 0)]",
+            num_speculative_tokens=3,
+        )
+
+
+@pytest.mark.skip_global_cleanup
+def test_speculative_token_tree_rejects_unsupported_method():
+    with pytest.raises(ValidationError, match="only supported for"):
+        SpeculativeConfig(
+            method="ngram",
+            num_speculative_tokens=1,
+            prompt_lookup_min=1,
+            prompt_lookup_max=1,
+            speculative_token_tree="[(0,)]",
+        )
+
+
 def test_ir_op_priority_default():
     """Test that IR op priority defaults are set correctly."""
     from vllm.config.kernel import IrOpPriorityConfig

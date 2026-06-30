@@ -4,7 +4,9 @@
 import json
 from argparse import ArgumentError
 from contextlib import AbstractContextManager, nullcontext
+from types import SimpleNamespace
 from typing import Annotated, Literal
+from unittest.mock import patch
 
 import pytest
 from pydantic import Field
@@ -448,6 +450,44 @@ def test_attention_config():
     engine_args = EngineArgs.from_cli_args(args)
     with pytest.raises(ValueError, match="mutually exclusive"):
         engine_args.create_engine_config()
+
+
+@pytest.mark.skip_global_cleanup
+def test_speculative_config_accepts_speculative_token_tree_subfield():
+    fake_platform = SimpleNamespace(
+        device_type="cpu",
+        uses_host_device_handling=lambda: False,
+    )
+    with patch("vllm.platforms.current_platform", fake_platform):
+        parser = EngineArgs.add_cli_args(FlexibleArgumentParser())
+
+        args = parser.parse_args(
+            [
+                "--speculative-config",
+                '{"method":"eagle","model":"dummy","speculative_token_tree":"[(0,), (0, 0)]"}',
+            ]
+        )
+
+        assert args.speculative_config["speculative_token_tree"] == "[(0,), (0, 0)]"
+
+        engine_args = EngineArgs.from_cli_args(args)
+        assert engine_args.speculative_config is not None
+        assert engine_args.speculative_config["speculative_token_tree"] == (
+            "[(0,), (0, 0)]"
+        )
+
+
+@pytest.mark.skip_global_cleanup
+def test_no_top_level_speculative_token_tree_flag_exists():
+    fake_platform = SimpleNamespace(
+        device_type="cpu",
+        uses_host_device_handling=lambda: False,
+    )
+    with patch("vllm.platforms.current_platform", fake_platform):
+        parser = EngineArgs.add_cli_args(FlexibleArgumentParser())
+
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--speculative-token-tree", "[(0,)]"])
 
 
 def test_prefix_cache_default():

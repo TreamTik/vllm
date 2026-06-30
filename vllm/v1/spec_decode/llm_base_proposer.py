@@ -67,6 +67,10 @@ class SpecDecodeBaseProposer:
         self.vllm_config = vllm_config
         assert vllm_config.speculative_config is not None
         self.speculative_config = vllm_config.speculative_config
+        self.parsed_speculative_token_tree = (
+            self.speculative_config.parsed_speculative_token_tree
+        )
+        self._raise_if_speculative_token_tree_unimplemented()
         self.draft_model_config = self.speculative_config.draft_model_config
         self.method = self.speculative_config.method
         self.pass_hidden_states_to_model = pass_hidden_states_to_model
@@ -303,6 +307,16 @@ class SpecDecodeBaseProposer:
                 "supports padded drafter batch. Please unset "
                 "disable_padded_drafter_batch in the speculative_config."
             )
+
+    def _raise_if_speculative_token_tree_unimplemented(self):
+        if not self.speculative_config.use_speculative_token_tree():
+            return
+
+        raise NotImplementedError(
+            "speculative_token_tree is recognized by upstream v023 config, "
+            "but tree execution is not implemented for the built-in proposer "
+            "backends yet."
+        )
 
     def _warn_if_multimodal(self):
         if self.supports_mm_inputs:

@@ -79,6 +79,7 @@ only apply to model-based methods such as `draft_model`, `mtp`, `eagle3`, and
 | `method` | `string` | `None` | Speculation method. Common values include `draft_model`, `ngram`, `suffix`, `mtp`, `eagle3`, and `dflash`. If omitted, vLLM infers the method from the provided configuration when possible. |
 | `model` | `string` | `None` | Draft model, EAGLE head, or auxiliary model identifier. For `ngram`, `ngram_gpu`, `suffix`, and `mtp`, this can often be omitted. |
 | `num_speculative_tokens` | `integer > 0` | `None` | Number of speculative tokens to propose per step. Required for methods that do not infer it from model metadata. |
+| `speculative_token_tree` | `string` | `None` | Tree structure for speculative token generation. Only accepted for `eagle`, `eagle3`, `mtp`, and `dflash`. The value must be a string parseable by `ast.literal_eval` into a parent-closed iterable of non-empty paths. If `num_speculative_tokens` is omitted, vLLM infers it as the number of tree nodes. |
 | `draft_tensor_parallel_size` | `integer >= 1` | `None` | Tensor parallel size for the draft model. |
 | `max_model_len` | `integer >= 1` | `None` | Maximum context length for the draft model. |
 | `parallel_drafting` | `boolean` | `false` | Enable parallel draft token generation. Only compatible with EAGLE and draft-model methods. |
@@ -95,6 +96,14 @@ only apply to model-based methods such as `draft_model`, `mtp`, `eagle3`, and
     Gemma 4 MTP support for that path. Upgrade to a version that includes
     Gemma 4 MTP support instead of forcing the assistant checkpoint through
     generic draft-model speculative decoding.
+
+!!! note
+    In upstream v023, `speculative_token_tree` is currently a validated
+    `--speculative-config` subfield and part of the public speculative-decoding
+    contract, but the built-in proposer backends still reject tree execution at
+    runtime. This makes the field available for downstream/backend-specific
+    implementations without silently pretending that generic upstream tree
+    execution already exists.
 
 ### Method-specific keys
 
@@ -148,6 +157,10 @@ vllm serve <target-model> \
   `draft_tensor_parallel_size` instead.
 - Keys such as `temperature` and `top_p` are sampling parameters, not
   `--speculative-config` fields.
+- `speculative_token_tree` is limited to `eagle`, `eagle3`, `mtp`, and
+  `dflash` in this release.
+- Other speculative methods may be evaluated for tree support in a later
+  phase.
 - Internal fields such as `target_model_config`, `draft_model_config`,
   `target_parallel_config`, `draft_parallel_config`, and `draft_load_config`
   are populated by vLLM and are not intended to be set by users.
